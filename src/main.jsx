@@ -102,114 +102,224 @@ function getInitialTheme() {
   return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
+const TWO_PI = Math.PI * 2;
+const STAR_ALPHA_BUCKETS = 20;
+const DARK_STAR_STYLES = Array.from(
+  { length: STAR_ALPHA_BUCKETS },
+  (_, i) => `rgba(255, 236, 210, ${(0.25 + (i / (STAR_ALPHA_BUCKETS - 1)) * 0.75).toFixed(3)})`,
+);
+const LIGHT_STAR_STYLES = Array.from(
+  { length: STAR_ALPHA_BUCKETS },
+  (_, i) => `rgba(255, 186, 90, ${(0.25 + (i / (STAR_ALPHA_BUCKETS - 1)) * 0.75).toFixed(3)})`,
+);
+
 function Starfield({ theme }) {
   const canvasRef = useRef(null);
+  const themeRef = useRef(theme);
+  const redrawRef = useRef(null);
+
+  useEffect(() => {
+    themeRef.current = theme;
+    if (redrawRef.current) redrawRef.current();
+  }, [theme]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return undefined;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    let frame = 0;
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reduceMotion = motionQuery.matches;
     let raf = 0;
+    let resizeRaf = 0;
+    let lastTime = 0;
+    let spawnTimer = 0;
+    let width = 0;
+    let height = 0;
     let stars = [];
     let falling = [];
+    const buckets = Array.from({ length: STAR_ALPHA_BUCKETS }, () => []);
 
-    const resize = () => {
+    const resize = (force = false) => {
+      const nextW = window.innerWidth;
+      const nextH = window.innerHeight;
+      if (!force && nextW === width && nextH === height) return;
+      width = nextW;
+      height = nextH;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(window.innerWidth * dpr);
-      canvas.height = Math.floor(window.innerHeight * dpr);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const count = Math.round((window.innerWidth * window.innerHeight) / 5200);
+      const count = Math.round((width * height) / 5200);
       stars = Array.from({ length: count }, () => ({
-        x: Math.random() * window.innerWidth,
-        y: Math.random() * window.innerHeight,
+        x: Math.random() * width,
+        y: Math.random() * height,
         r: Math.random() * 1.8 + 0.35,
-        tw: Math.random() * Math.PI * 2,
+        tw: Math.random() * TWO_PI,
         sp: 0.01 + Math.random() * 0.025,
       }));
     };
 
     const spawnFalling = () => {
       falling.push({
-        x: Math.random() * window.innerWidth,
-        y: Math.random() * window.innerHeight,
+        x: Math.random() * width,
+        y: Math.random() * height,
         len: 70 + Math.random() * 110,
         speed: 4.2 + Math.random() * 5.5,
-        angle: Math.random() * Math.PI * 2,
+        angle: Math.random() * TWO_PI,
         life: 1,
       });
     };
 
-    const draw = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      ctx.clearRect(0, 0, w, h);
-      const starColor = theme === 'light' ? '255, 186, 90' : '255, 236, 210';
-      stars.forEach((star) => {
-        const a = 0.25 + Math.abs(Math.sin(star.tw)) * 0.75;
-        ctx.beginPath();
-        ctx.fillStyle = `rgba(${starColor}, ${a})`;
-        ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
-        ctx.fill();
-        star.tw += star.sp;
-      });
+    const render = (dt) => {
+      const isLight = themeRef.current === 'light';
+      ctx.clearRect(0, 0, width, height);
 
-      falling.forEach((s) => {
-        const dx = Math.cos(s.angle) * s.len;
-        const dy = Math.sin(s.angle) * s.len;
-        const grad = ctx.createLinearGradient(s.x, s.y, s.x + dx, s.y + dy);
-        const head = theme === 'light' ? 'rgba(180, 90, 20, 0)' : 'rgba(255, 244, 220, 0)';
-        const tail = theme === 'light' ? `rgba(232, 140, 40, ${0.85 * s.life})` : `rgba(255, 248, 230, ${0.95 * s.life})`;
-        grad.addColorStop(0, head);
-        grad.addColorStop(1, tail);
-        ctx.strokeStyle = grad;
+      for (let i = 0; i < STAR_ALPHA_BUCKETS; i += 1) buckets[i].length = 0;
+      for (let i = 0; i < stars.length; i += 1) {
+        const star = stars[i];
+        const bucket = Math.min(
+          STAR_ALPHA_BUCKETS - 1,
+          Math.floor(Math.abs(Math.sin(star.tw)) * STAR_ALPHA_BUCKETS),
+        );
+        buckets[bucket].push(star);
+        if (dt > 0) star.tw += star.sp * dt;
+      }
+
+      const palette = isLight ? LIGHT_STAR_STYLES : DARK_STAR_STYLES;
+      for (let b = 0; b < STAR_ALPHA_BUCKETS; b += 1) {
+        const group = buckets[b];
+        if (group.length === 0) continue;
+        ctx.fillStyle = palette[b];
+        ctx.beginPath();
+        for (let i = 0; i < group.length; i += 1) {
+          const star = group[i];
+          ctx.moveTo(star.x + star.r, star.y);
+          ctx.arc(star.x, star.y, star.r, 0, TWO_PI);
+        }
+        ctx.fill();
+      }
+
+      if (falling.length > 0) {
         ctx.lineWidth = 1.6;
         ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(s.x, s.y);
-        ctx.lineTo(s.x + dx, s.y + dy);
-        ctx.stroke();
-        s.x += Math.cos(s.angle) * s.speed;
-        s.y += Math.sin(s.angle) * s.speed;
-        s.life -= 0.008;
-      });
-      falling = falling.filter((s) => s.life > 0 && s.y < h + 80);
+        const head = isLight ? 'rgba(180, 90, 20, 0)' : 'rgba(255, 244, 220, 0)';
+        for (let i = falling.length - 1; i >= 0; i -= 1) {
+          const s = falling[i];
+          const cos = Math.cos(s.angle);
+          const sin = Math.sin(s.angle);
+          const dx = cos * s.len;
+          const dy = sin * s.len;
+          const grad = ctx.createLinearGradient(s.x, s.y, s.x + dx, s.y + dy);
+          const alpha = Math.max(0, s.life);
+          grad.addColorStop(0, head);
+          grad.addColorStop(
+            1,
+            isLight
+              ? `rgba(232, 140, 40, ${(0.85 * alpha).toFixed(3)})`
+              : `rgba(255, 248, 230, ${(0.95 * alpha).toFixed(3)})`,
+          );
+          ctx.strokeStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(s.x + dx, s.y + dy);
+          ctx.stroke();
 
-      frame += 1;
-      if (!reduceMotion && frame % 18 === 0) {
-        spawnFalling();
-        if (Math.random() < 0.35) spawnFalling();
+          if (dt > 0) {
+            s.x += cos * s.speed * dt;
+            s.y += sin * s.speed * dt;
+            s.life -= 0.008 * dt;
+          }
+          if (s.life <= 0 || s.y >= height + 80) {
+            falling[i] = falling[falling.length - 1];
+            falling.pop();
+          }
+        }
       }
-      if (!reduceMotion) raf = requestAnimationFrame(draw);
+
+      if (!reduceMotion && dt > 0) {
+        spawnTimer += dt;
+        if (spawnTimer >= 18) {
+          spawnTimer -= 18;
+          spawnFalling();
+          if (Math.random() < 0.35) spawnFalling();
+        }
+      }
+    };
+
+    const tick = (now) => {
+      if (document.hidden || reduceMotion) {
+        raf = 0;
+        return;
+      }
+      const dt = lastTime ? Math.min((now - lastTime) / 16.6667, 3) : 1;
+      lastTime = now;
+      render(dt);
+      raf = requestAnimationFrame(tick);
+    };
+
+    const startLoop = () => {
+      if (reduceMotion || document.hidden || raf) return;
+      lastTime = 0;
+      raf = requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
     };
 
     const handleResize = () => {
-      resize();
-      if (reduceMotion) draw();
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        resize();
+        if (reduceMotion) render(0);
+      });
     };
 
-    resize();
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+
+    redrawRef.current = () => {
+      if (reduceMotion || document.hidden) render(0);
+    };
+
+    resize(true);
     if (!reduceMotion) {
       spawnFalling();
       spawnFalling();
       spawnFalling();
+      render(0);
+      startLoop();
+    } else {
+      render(0);
     }
-    draw();
-    window.addEventListener('resize', handleResize);
+
+    window.addEventListener('resize', handleResize, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      cancelAnimationFrame(raf);
+      stopLoop();
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      redrawRef.current = null;
       window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [theme]);
+  }, []);
 
   return <canvas ref={canvasRef} className="starfield" aria-hidden="true" />;
 }
 
 function DownloadCV() {
   return (
-    <a className="cv-btn" href="/Akshan_B_Resume.pdf" download>
+    <a className="cv-btn" href={`${import.meta.env.BASE_URL}Akshan_B_Resume.pdf`} download>
       <Download size={14} />
       Download CV
     </a>
@@ -262,7 +372,7 @@ function HomeView() {
         </ul>
       </div>
       <div className="portrait-wrap">
-        <img src="/profile.jpg" alt="Portrait of Akshan B." />
+        <img src={`${import.meta.env.BASE_URL}profile.jpg`} alt="Portrait of Akshan B." />
       </div>
     </section>
   );
@@ -403,7 +513,7 @@ function LinksView() {
     { href: 'mailto:akshankual398@gmail.com', label: 'Email', value: 'akshankual398@gmail.com', icon: Mail },
     { href: 'https://github.com/akshan2004', label: 'GitHub', value: 'github.com/akshan2004', icon: Github },
     { href: 'https://www.linkedin.com/in/akshan-b-96683a291/', label: 'LinkedIn', value: 'linkedin.com/in/akshan-b', icon: Linkedin },
-    { href: '/Akshan_B_Resume.pdf', label: 'Résumé', value: 'Download PDF', icon: Download, download: true },
+    { href: `${import.meta.env.BASE_URL}Akshan_B_Resume.pdf`, label: 'Résumé', value: 'Download PDF', icon: Download, download: true },
   ];
   return (
     <section className="page-section panel-view" id="links">
@@ -430,6 +540,8 @@ function App() {
   const [view, setView] = useState('home');
   const [projectId, setProjectId] = useState(null);
   const project = projects.find((item) => item.id === projectId);
+  const navLockRef = useRef(0);
+  const scrollRafRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -446,6 +558,7 @@ function App() {
     const ids = navItems.map((item) => item.id);
     const nodes = ids.map((id) => document.getElementById(id)).filter(Boolean);
     const observer = new IntersectionObserver((entries) => {
+      if (Date.now() < navLockRef.current) return;
       const visible = entries
         .filter((entry) => entry.isIntersecting)
         .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
@@ -454,6 +567,10 @@ function App() {
     nodes.forEach((node) => observer.observe(node));
     return () => observer.disconnect();
   }, [projectId]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+  }, []);
 
   const jumpTo = (id) => {
     const el = document.getElementById(id);
@@ -464,15 +581,34 @@ function App() {
 
   const scrollTo = (id) => {
     const returning = Boolean(projectId);
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+    navLockRef.current = Date.now() + 700;
     setProjectId(null);
     setView(id);
-    window.setTimeout(() => jumpTo(id), returning ? 80 : 40);
+    if (returning) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = 0;
+          jumpTo(id);
+        });
+      });
+    } else {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0;
+        jumpTo(id);
+      });
+    }
   };
 
   const openProject = (id) => {
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+    navLockRef.current = Date.now() + 450;
     setProjectId(id);
     setView('experience');
-    window.setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 40);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
   };
 
   return (
